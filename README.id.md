@@ -6,11 +6,13 @@
 
 [Instalasi](#instalasi) · [Argumen boot](#argumen-boot) · [HAL](#plugin-hal-applehda) · [Verifikasi](#pemeriksaan-setelah-boot-dan-rollback)
 
-SimpleHDA 1.0.1 memulihkan audio AppleHDA melalui OpenCore. Universal Native memungkinkan nama perangkat di pengaturan Bunyi dan Audio MIDI Setup mengikuti bahasa pilihan macOS.
+SimpleHDA 1.0.2 memulihkan audio AppleHDA melalui OpenCore. Universal Native memungkinkan nama perangkat di pengaturan Bunyi dan Audio MIDI Setup mengikuti bahasa pilihan macOS.
 
 ## Universal Native
 
 Universal Native adalah fitur pelokalan otomatis nama perangkat audio pada proyek ini. SimpleHDA memublikasikan kunci nama AppleHDA dan mengarahkan `IOAudioDeviceLocalizedBundle` ke bundle berisi 41 katalog bahasa. CoreAudio menerjemahkan kunci tersebut berdasarkan bahasa pilihan macOS. Setelah bundle terpasang, pemilihan bahasa berlangsung otomatis. Lihat [Pemeriksaan setelah boot dan rollback](#pemeriksaan-setelah-boot-dan-rollback) untuk memverifikasi nama perangkat.
+
+Kandidat ini berbasis upstream 1.0.2, yang menambahkan dukungan GoldenGate. Uji boot di macOS Tahoe mengonfirmasi nama perangkat dalam bahasa Jerman serta fungsi speaker, mikrofon, dan headphone. HAL bersifat opsional pada mesin uji. Lihat [build, boot, dan validasi](BUILD-BOOT-AND-VALIDATION.md).
 
 ## Persyaratan
 
@@ -31,7 +33,7 @@ python3 Tools/prepare_localization.py
 | --- | --- |
 | `Build/Release/SimpleHDA.kext` | Driver yang dimuat oleh OpenCore |
 | `Build/SimpleHDA-Localization.pkg` | 41 katalog bahasa untuk Universal Native |
-| `Build/SimpleHDA-HAL-1.0.1.pkg` | Plugin AppleHDA opsional untuk CoreAudio |
+| `Build/SimpleHDA-HAL-1.0.2.pkg` | Plugin AppleHDA opsional untuk CoreAudio |
 
 ## Instalasi
 
@@ -45,7 +47,7 @@ python3 Tools/prepare_localization.py
    | `ExecutablePath` | `Contents/MacOS/SimpleHDA` |
    | `PlistPath` | `Contents/Info.plist` |
    | `MinKernel` | `25.0.0` |
-   | `MaxKernel` | `25.99.99` |
+   | `MaxKernel` | `25.99.99` (Tahoe) |
 
 2. Pasang bundle pelokalan jika belum tersedia. [Unduh paket instalasi](https://github.com/s0kct/SimpleHDA/raw/refs/heads/main/Universal-Native-Installer/SimpleHDA-Localization.pkg) atau gunakan paket hasil build di `Build/`. Jalankan perintah dari direktori tempat paket berada.
 
@@ -53,7 +55,7 @@ python3 Tools/prepare_localization.py
    sudo installer -pkg ./SimpleHDA-Localization.pkg -target /
    ```
 
-3. Pertahankan konfigurasi HAL yang berfungsi. Paket opsional `SimpleHDA-HAL-1.0.1.pkg` menyediakan kontrol audio khusus AppleHDA. Pastikan hanya satu metode pemulihan AppleHDA yang aktif.
+3. Pertahankan konfigurasi HAL yang berfungsi. Paket opsional `SimpleHDA-HAL-1.0.2.pkg` menyediakan kontrol audio khusus AppleHDA. Pastikan hanya satu metode pemulihan AppleHDA yang aktif.
 4. Mulai ulang Mac dan ikuti [langkah pemeriksaan setelah boot](#pemeriksaan-setelah-boot-dan-rollback).
 
 Build ini tidak memerlukan `keepsyms=1` dan tidak memakai `shda-lang` atau `prev-lang:kbd` untuk memilih bahasa. Setelah mengganti bahasa pilihan di macOS, keluar dan masuk kembali atau mulai ulang Mac agar nama perangkat dimuat ulang.
@@ -62,7 +64,7 @@ Build ini tidak memerlukan `keepsyms=1` dan tidak memakai `shda-lang` atau `prev
 
 Hardware Abstraction Layer (HAL) adalah lapisan CoreAudio yang memberi aplikasi antarmuka yang seragam untuk mengakses perangkat audio. SimpleHDA dapat menyediakan plugin AppleHDA opsional di ruang pengguna melalui properti `IOAudioEngineCoreAudioPlugIn` pada mesin audio. Universal Native memublikasikan bundle bahasa secara terpisah melalui `IOAudioDeviceLocalizedBundle`. [Ikhtisar Core Audio dari Apple](https://developer.apple.com/library/archive/documentation/MusicAudio/Conceptual/CoreAudioOverview/WhatisCoreAudio/WhatisCoreAudio.html#//apple_ref/doc/uid/TP40003577-CH3-SW4)
 
-Untuk memasang plugin opsional setelah build, jalankan `sudo installer -pkg Build/SimpleHDA-HAL-1.0.1.pkg -target /` lalu mulai ulang. Paket menempatkan bundle di `/Library/Audio/Plug-Ins/SimpleHDA/AppleHDAHALPlugIn.bundle`.
+Untuk memasang plugin opsional setelah build, jalankan `sudo installer -pkg Build/SimpleHDA-HAL-1.0.2.pkg -target /` lalu mulai ulang. Paket menempatkan bundle di `/Library/Audio/Plug-Ins/SimpleHDA/AppleHDAHALPlugIn.bundle`.
 
 | `SimpleHDAHALMode` | Hasil pemeriksaan SimpleHDA |
 | --- | --- |

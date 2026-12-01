@@ -7,18 +7,16 @@
 //
 #ifndef SHDA_LOCALIZATION_HPP
 #define SHDA_LOCALIZATION_HPP
-#include <stddef.h>
-#include <stdint.h>
-class KernelPatcher;
-namespace shda {
-inline constexpr const char *localizationImports[] {
-    "__ZN13IOAudioDevice13setDeviceNameEPKc",
-    "__ZN13IOAudioDevice18setDeviceShortNameEPKc"
 
-};
-inline constexpr unsigned localizationImportCount = sizeof(localizationImports) / sizeof(localizationImports[0]);
-const char *localized(const char *);
-void configureLocalization();
+#include <stdint.h>
+
+namespace shda {
+inline constexpr char localizedBundleProperty[] = "IOAudioDeviceLocalizedBundle";
+inline constexpr char localizedBundlePath[] =
+    "../../../Library/Audio/Plug-Ins/SimpleHDA/SimpleHDALocalization.bundle";
+inline constexpr unsigned localizationImportCount = 2;
+
 bool bindLocalizationSymbol(const char *, uint64_t &);
 }
+
 #endif

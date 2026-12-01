@@ -31,7 +31,7 @@ if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository):
 if not re.fullmatch(r'[0-9a-fA-F]{40}', sha):
     raise SystemExit('Invalid commit SHA')
 suffix = f'-alpha-{sha[:7]}' if args.channel == 'pre' else ''
-names = [f'SimpleHDA-Tahoe-v{version}-{configuration}{suffix}' for configuration in ('DEBUG', 'RELEASE')]
+names = [f'SimpleHDA-Universal-Native-v{version}-{configuration}{suffix}' for configuration in ('DEBUG', 'RELEASE')]
 files = [root / 'Dist' / f'{name}.zip' for name in names]
 if not all(path.is_file() for path in files):
     raise SystemExit('Release assets are missing')
@@ -88,7 +88,7 @@ else:
         subject = commit['commit']['message'].splitlines()[0]
         subject = re.sub(r'([\\`*_{}\[\]<>#|])', r'\\\1', subject)
         changes.append(f'- [`{commit["sha"][:7]}`]({repository_url}/commit/{commit["sha"]}) {subject}')
-    description = 'Development build for macOS Tahoe.\n\n' + '\n'.join(changes) + '\n'
+    description = 'Development build for macOS Tahoe and GoldenGate.\n\n' + '\n'.join(changes) + '\n'
     values = {'tag_name': tag, 'target_commitish': sha, 'name': tag,
               'body': description, 'draft': False, 'prerelease': True, 'make_latest': 'false'}
     if current:

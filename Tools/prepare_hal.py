@@ -20,7 +20,11 @@ source = Path(os.environ.get('SIMPLEHDA_SOURCE', str(root / 'Resources/AppleHDA.
 info = plistlib.loads((source / 'Contents/Info.plist').read_bytes())
 if info['CFBundleIdentifier'] != 'com.apple.audio.AppleHDAHALPlugIn':
     raise SystemExit('Unexpected HAL identifier')
-subprocess.run(['codesign', '--verify', '--deep', '--strict', str(source)], check=True)
+hash_only = os.environ.get('SIMPLEHDA_HASH_ONLY') == '1'
+if hash_only:
+    subprocess.run(['python3', str(root / 'Tools/verify.py'), '--source'], check=True)
+else:
+    subprocess.run(['codesign', '--verify', '--deep', '--strict', str(source)], check=True)
 executable = source / 'Contents/MacOS' / info['CFBundleExecutable']
 if 'x86_64' not in subprocess.check_output(['lipo', '-archs', str(executable)], text=True).split():
     raise SystemExit('HAL has no x86_64 slice')
@@ -34,7 +38,12 @@ shutil.copytree(source, target, symlinks=True, ignore=shutil.ignore_patterns('.D
 for path in package_root.rglob('*'):
     if not path.is_symlink():
         path.chmod(0o755 if path.is_dir() or path == target / 'Contents/MacOS' / info['CFBundleExecutable'] else 0o644)
-subprocess.run(['codesign', '--verify', '--deep', '--strict', str(target)], check=True)
+if hash_only:
+    for path in source.rglob('*'):
+        if path.is_file() and (target / path.relative_to(source)).read_bytes() != path.read_bytes():
+            raise SystemExit(f'Staged HAL differs: {path}')
+else:
+    subprocess.run(['codesign', '--verify', '--deep', '--strict', str(target)], check=True)
 component = stage / 'Components.plist'
 subprocess.run(['pkgbuild', '--analyze', '--root', str(package_root), str(component)], check=True, stdout=subprocess.DEVNULL)
 entries = plistlib.loads(component.read_bytes())

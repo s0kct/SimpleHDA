@@ -6,11 +6,13 @@
 
 [Installation](#installation) · [Boot arguments](#boot-arguments) · [HAL](#applehda-hal-plug-in) · [Verification](#runtime-checks-and-rollback)
 
-SimpleHDA 1.0.1 restores AppleHDA audio through OpenCore. Universal Native lets the names shown in Sound and Audio MIDI Setup follow the preferred macOS language.
+SimpleHDA 1.0.2 restores AppleHDA audio through OpenCore. Universal Native lets the names shown in Sound and Audio MIDI Setup follow the preferred macOS language.
 
 ## Universal Native
 
 Universal Native is this project's automatic audio device-name localization. SimpleHDA publishes the AppleHDA name keys and points `IOAudioDeviceLocalizedBundle` to the installed bundle of 41 language catalogs. CoreAudio resolves those keys using the preferred macOS language. Once the bundle is installed, language selection is automatic. See [Runtime checks and rollback](#runtime-checks-and-rollback) to verify the device names.
+
+This candidate is based on upstream 1.0.2, which adds GoldenGate support. Boot testing on macOS Tahoe confirmed German device names and working speakers, microphone, and headphones. HAL was optional on the tested machine. See [build, boot, and validation](BUILD-BOOT-AND-VALIDATION.md).
 
 ## Requirements
 
@@ -31,7 +33,7 @@ python3 Tools/prepare_localization.py
 | --- | --- |
 | `Build/Release/SimpleHDA.kext` | Driver loaded by OpenCore |
 | `Build/SimpleHDA-Localization.pkg` | 41 language catalogs for Universal Native |
-| `Build/SimpleHDA-HAL-1.0.1.pkg` | Optional AppleHDA plug-in for CoreAudio |
+| `Build/SimpleHDA-HAL-1.0.2.pkg` | Optional AppleHDA plug-in for CoreAudio |
 
 ## Installation
 
@@ -45,7 +47,7 @@ python3 Tools/prepare_localization.py
    | `ExecutablePath` | `Contents/MacOS/SimpleHDA` |
    | `PlistPath` | `Contents/Info.plist` |
    | `MinKernel` | `25.0.0` |
-   | `MaxKernel` | `25.99.99` |
+   | `MaxKernel` | `25.99.99` (Tahoe) |
 
 2. Install the localization bundle if it is missing. [Download the installer](https://github.com/s0kct/SimpleHDA/raw/refs/heads/main/Universal-Native-Installer/SimpleHDA-Localization.pkg) or use the package generated in `Build/`. Run the command from the directory containing the package.
 
@@ -53,7 +55,7 @@ python3 Tools/prepare_localization.py
    sudo installer -pkg ./SimpleHDA-Localization.pkg -target /
    ```
 
-3. Keep your working HAL configuration. The optional `SimpleHDA-HAL-1.0.1.pkg` provides AppleHDA-specific audio controls. Check that only one AppleHDA restoration method is active.
+3. Keep your working HAL configuration. The optional `SimpleHDA-HAL-1.0.2.pkg` provides AppleHDA-specific audio controls. Check that only one AppleHDA restoration method is active.
 4. Reboot and follow the [runtime checks](#runtime-checks-and-rollback).
 
 The build does not require `keepsyms=1` and does not use `shda-lang` or `prev-lang:kbd` to select a language. After changing the preferred macOS language, sign out and back in or reboot to reload the audio names.
@@ -62,7 +64,7 @@ The build does not require `keepsyms=1` and does not use `shda-lang` or `prev-la
 
 The Hardware Abstraction Layer (HAL) is the part of CoreAudio that gives applications a common interface to audio devices. SimpleHDA can expose the optional AppleHDA user-space plug-in through the audio engine's `IOAudioEngineCoreAudioPlugIn` property. Universal Native publishes the language bundle separately through `IOAudioDeviceLocalizedBundle`. [Apple Core Audio overview](https://developer.apple.com/library/archive/documentation/MusicAudio/Conceptual/CoreAudioOverview/WhatisCoreAudio/WhatisCoreAudio.html#//apple_ref/doc/uid/TP40003577-CH3-SW4)
 
-To install the optional plug-in after building, run `sudo installer -pkg Build/SimpleHDA-HAL-1.0.1.pkg -target /` and reboot. The installer places the bundle at `/Library/Audio/Plug-Ins/SimpleHDA/AppleHDAHALPlugIn.bundle`.
+To install the optional plug-in after building, run `sudo installer -pkg Build/SimpleHDA-HAL-1.0.2.pkg -target /` and reboot. The installer places the bundle at `/Library/Audio/Plug-Ins/SimpleHDA/AppleHDAHALPlugIn.bundle`.
 
 | `SimpleHDAHALMode` | What SimpleHDA observed |
 | --- | --- |

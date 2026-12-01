@@ -18,16 +18,12 @@ struct Module {
     size_t executableSize;
     const char * const *libraries;
     size_t libraryCount;
+    bool nativeFallback;
 };
 struct Resource { const char *name; const uint8_t *data; uint32_t size; };
-struct Translation { const char *key, *value; };
-struct Localization { const char *locale; const Translation *strings; size_t count; };
 extern const Module modules[];
 extern const size_t moduleCount;
 extern const Resource resources[];
 extern const size_t resourceCount;
-extern const Localization localizations[];
-extern const size_t localizationCount;
-extern const char defaultLocale[];
 }
 #endif
