@@ -2,6 +2,23 @@
 
 Changes to Universal Native, the automatic device-name localization for SimpleHDA.
 
+## [v1.0.2-universal-native](https://github.com/s0kct/SimpleHDA/tree/v1.0.2-universal-native)
+
+Based on [SimpleHDA v1.0.2](https://github.com/laobamac/SimpleHDA/releases/tag/v1.0.2).
+
+### Changed
+
+- Port Universal Native to upstream 1.0.2, retaining its GoldenGate support and embedded DSP libraries.
+- Publish AppleHDA device-name keys and the existing localization bundle path through `IOAudioDeviceLocalizedBundle`. CoreAudio selects the language without `shda-lang` or `prev-lang:kbd`.
+- Include the existing 41-catalog `SimpleHDA-Localization.pkg` in the Release and Debug archives. The HAL installer remains separate and optional.
+
+### Verified
+
+- Release and Debug x86_64 builds passed local checks. Foundation resolved `DeviceName` in all 41 catalogs.
+- On macOS Tahoe 26.7.3, the user verified German device names and working speakers, microphone, and headphones with and without the optional HAL package. GoldenGate boot testing is pending.
+
+See the [build, installation, validation, and rollback guide](BUILD-BOOT-AND-VALIDATION.md).
+
 ## [v1.0.1-universal-native](https://github.com/s0kct/SimpleHDA/tree/v1.0.1-universal-native)
 
 Based on SimpleHDA 1.0.1 for macOS Tahoe 26 (x86_64).
