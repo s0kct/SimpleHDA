@@ -7,6 +7,7 @@
 //
 #include "SHDAHAL.hpp"
 #include "SHDALocalization.hpp"
+#include "SHDAOptions.hpp"
 #include <Headers/kern_util.hpp>
 #include <sys/vnode.h>
 
@@ -63,8 +64,13 @@ bool setAudioProperty(IORegistryEntry *entry, const char *key, const char *value
         }
         return entry->IORegistryEntry::setProperty(key, redirect);
     }
-    if (key && !strcmp(key, localizedBundleProperty))
-        value = localizedBundlePath;
+    if (selectedBackend() == Backend::Native) {
+        if (key && !strcmp(key, localizedBundleProperty)) value = localizedBundlePath;
+        return entry->IORegistryEntry::setProperty(key, value);
+    }
+    if (key && (!strcmp(key, "IOAudioDeviceName") || !strcmp(key, "IOAudioDeviceShortName") ||
+        !strcmp(key, "IOAudioDeviceManufacturerName") || !strcmp(key, "IOAudioEngineDescription") ||
+        !strcmp(key, "IOAudioControlChannelName"))) value = localized(value);
     return entry->IORegistryEntry::setProperty(key, value);
 }
 }

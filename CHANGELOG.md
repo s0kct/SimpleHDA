@@ -2,7 +2,18 @@
 
 Changes to Universal Native, the automatic device-name localization for SimpleHDA.
 
-## [v1.0.2-universal-native](https://github.com/s0kct/SimpleHDA/tree/v1.0.2-universal-native)
+## v1.0.4-alpha Universal Native
+
+- Update to upstream alpha commit `0748ca7`, retaining its embedded AppleALC and VoodooHDA backends and support for external AppleALC.
+- Use the existing 41-catalog Universal Native package for the AppleHDA backend. The VoodooHDA backend retains upstream language handling.
+- See [build, installation, and validation](BUILD-BOOT-AND-VALIDATION.md) for the alpha test scope.
+
+### Verified on macOS Tahoe
+
+- The running kext UUID matched the x86_64 Release build. IORegistry reported the native AppleHDA backend, external AppleALC 1.9.9, an active audio engine, and the Universal Native bundle path.
+- The user confirmed that audio and localization worked as on 1.0.2 after reboot. macOS detected the internal speakers and microphone. HAL redirection was active during the system check.
+
+## [v1.0.2-universal-native](https://github.com/s0kct/SimpleHDA/tree/aa5f84bdd6b602f2b463030f1535eb72a5a01ad0)
 
 Based on [SimpleHDA v1.0.2](https://github.com/laobamac/SimpleHDA/releases/tag/v1.0.2).
 

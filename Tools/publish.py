@@ -31,7 +31,7 @@ if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository):
 if not re.fullmatch(r'[0-9a-fA-F]{40}', sha):
     raise SystemExit('Invalid commit SHA')
 suffix = f'-alpha-{sha[:7]}' if args.channel == 'pre' else ''
-names = [f'SimpleHDA-Universal-Native-v{version}-{configuration}{suffix}' for configuration in ('DEBUG', 'RELEASE')]
+names = [f'SimpleHDA-Tahoe-v{version}-{configuration}{suffix}' for configuration in ('DEBUG', 'RELEASE')]
 files = [root / 'Dist' / f'{name}.zip' for name in names]
 if not all(path.is_file() for path in files):
     raise SystemExit('Release assets are missing')

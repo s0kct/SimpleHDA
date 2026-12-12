@@ -14,9 +14,11 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 #include <libkern/c++/OSUnserialize.h>
+#include <libkern/OSKextLib.h>
 #include <mach-o/nlist.h>
 #include <mach/kmod.h>
 #include <kern/thread.h>
+#include <pexpert/pexpert.h>
 #include "SHDAMachO.hpp"
 #include "SHDAPayload.hpp"
 #include "SHDAResources.hpp"
@@ -24,12 +26,16 @@
 #include "SHDAStart.hpp"
 #include "SHDAKextLock.hpp"
 #include "SHDALocalization.hpp"
+#include "SHDAOptions.hpp"
+#include "SHDAALC.hpp"
+#include "SHDAAudio.hpp"
 extern bool ADDPR(startSuccess);
 extern "C" {
 #include <libkern/kxld.h>
 }
 
 namespace {
+KernelPatcher *runtimePatcher;
 struct __attribute__((trivial_abi)) OwnedObject {
     OSObject *value;
     ~OwnedObject() { if (value) value->release(); }
@@ -39,6 +45,8 @@ struct __attribute__((trivial_abi)) OwnedObject {
 static_assert(sizeof(OwnedObject) == sizeof(void *), "OSSharedPtr ABI storage");
 using Register = OwnedObject (*)(OSDictionary *, bool, int);
 using Load = OSReturn (*)(const char *, bool, bool, uint8_t, uint8_t, void *);
+using LoadObject = OSReturn (*)(OSObject *, uint8_t, uint8_t, void *);
+using Identifier = const char *(*)(OSObject *);
 using Loaded = bool (*)(const char *);
 using Lookup = OwnedObject (*)(const char *);
 using LookupAddress = OwnedObject (*)(uintptr_t);
@@ -49,6 +57,8 @@ using Allocate = kern_return_t (*)(vm_offset_t *, vm_size_t, boolean_t);
 using Free = void (*)(vm_offset_t, vm_size_t);
 Register registerImage;
 Load loadImage;
+LoadObject originalObjectLoad;
+Identifier imageIdentifier;
 Loaded isLoaded;
 Lookup lookupImage;
 LookupAddress lookupAddress;
@@ -63,7 +73,15 @@ OSReturn (*originalFileset)(OSDictionary *);
 void (*originalCatalog)(bool);
 thread_t filesetThread;
 bool attempted;
+bool startupReady;
+bool stackClaimed;
 char lastLinkError[1024];
+const char *externalALCDrivers[] {"as.vit9696.AppleALC", "as.vit9696.AppleALCU"};
+constexpr char voodooDriver[] = "org.voodoo.driver.VoodooHDA";
+struct KextGuard {
+    KextGuard() { IORecursiveLockLock(kextLock); }
+    ~KextGuard() { IORecursiveLockUnlock(kextLock); }
+};
 
 constexpr auto GoldenGate = static_cast<KernelVersion>(27);
 constexpr char legacyNVRAM[] = "com.apple.driver.AppleEFINVRAM";
@@ -76,6 +94,9 @@ const char *nativeIDs[] {
     "com.apple.kernel", "com.apple.iokit.IOPCIFamily", legacyNVRAM,
     audioFamily, "com.apple.iokit.IOGraphicsFamily",
     "com.apple.iokit.IONDRVSupport"
+};
+const char *voodooIDs[] {
+    "com.apple.kernel", "com.apple.iokit.IOPCIFamily", audioFamily, "com.apple.iokit.IOGraphicsFamily"
 };
 struct Dependency {
     const char *id {};
@@ -105,6 +126,62 @@ const mach_header_64 *findNative(const char *id) {
         if (image) return image;
     }
     return nullptr;
+}
+bool ownsImage(OSObject *image) {
+    if (!image) return false;
+    for (auto own : resident) if (own == image) return true;
+    return false;
+}
+bool isExternalALC(const char *id) {
+    for (const auto candidate : externalALCDrivers) if (!strcmp(candidate, id)) return true;
+    return false;
+}
+void selectALCProvider() {
+    if (shda::bootFlag(PE_boot_args(), "-alcoff")) return;
+    for (const auto id : externalALCDrivers) {
+        auto image = lookupImage(id);
+        if (image.value && imageLoaded(image.value) && imageStarted(image.value)) {
+            shda::selectExternalALC(id);
+            return;
+        }
+    }
+}
+void reportConflict(const char *id, bool blocked) {
+    auto root = IORegistryEntry::getRegistryRoot();
+    if (root) {
+        root->setProperty("SimpleHDAConflictDriver", id);
+        root->setProperty("SimpleHDAConflictAction", blocked ? "external-load-blocked" : "simplehda-disabled");
+    }
+    state(blocked ? "conflicting-audio-driver-blocked" : "conflicting-audio-driver", id);
+}
+bool rejectConflicts() {
+    auto previous = lookupImage(voodooDriver);
+    if (!ownsImage(previous.value) && (previous.value || isLoaded(voodooDriver) || findNative(voodooDriver))) {
+        shda::disableAudio(nullptr);
+        reportConflict(voodooDriver, false);
+        return true;
+    }
+    return false;
+}
+OSReturn guardedLoad(OSObject *image, uint8_t start, uint8_t matching, void *personalities) {
+    KextGuard guard;
+    const bool own = ownsImage(image);
+    if (own && !shda::audioEnabled()) return kOSKextReturnDisabled;
+    const auto id = imageIdentifier(image);
+    if (id && !own && (stackClaimed || shda::audioEnabled())) {
+        if (isExternalALC(id)) {
+            const auto provider = shda::externalALC();
+            if (!shda::bootFlag(PE_boot_args(), "-alcoff") && (!provider || strcmp(id, provider))) {
+                reportConflict(id, true);
+                return kOSKextReturnDisabled;
+            }
+        } else if (!strcmp(id, voodooDriver)) {
+            if (!stackClaimed) shda::disableAudio(nullptr);
+            reportConflict(id, stackClaimed);
+            if (stackClaimed) return kOSKextReturnDisabled;
+        }
+    }
+    return originalObjectLoad(image, start, matching, personalities);
 }
 bool addDependency(const char *id, const mach_header_64 *header) {
     if (dependencyCount == 16 || !header) return false;
@@ -212,15 +289,54 @@ bool redirectResources(shda::Buffer &buffer) {
 struct Allocation {
     vm_offset_t address {};
     vm_size_t size {};
-    shda::BranchStubs branches;
+    shda::BranchStubs *branches {};
+    ~Allocation() { if (branches) IOFree(branches, sizeof(*branches)); }
 };
+struct PendingImage {
+    OSDictionary *plist {};
+    vm_offset_t address {};
+    vm_size_t size {};
+};
+bool existingStack() {
+    for (size_t i = 0; i < shda::moduleCount; ++i) {
+        if (shda::modules[i].backend != shda::selectedBackend() || shda::modules[i].nativeFallback) continue;
+        auto previous = lookupImage(shda::modules[i].identifier);
+        if (previous.value || isLoaded(shda::modules[i].identifier) || findNative(shda::modules[i].identifier)) {
+            shda::disableAudio(nullptr);
+            state("existing-stack", shda::modules[i].identifier);
+            return true;
+        }
+    }
+    return false;
+}
+bool registerStack(PendingImage *pending) {
+    KextGuard guard;
+    if (!shda::audioEnabled() || rejectConflicts() || existingStack()) return false;
+    stackClaimed = true;
+    for (size_t m = 0; m < shda::moduleCount; ++m) {
+        auto &item = pending[m];
+        if (!item.plist) continue;
+        const auto id = shda::modules[m].identifier;
+        state("registering", id);
+        item.address = 0;
+        auto registered = registerImage(item.plist, false, 0);
+        if (!registered.value) { state("registration-failed", id); return false; }
+        resident[m] = registered.value;
+        registered.value = nullptr;
+        IOLog("SimpleHDA: registered and retained %s; IOKit will load it on matching\n", id);
+    }
+    return true;
+}
 Allocation *branchAllocation;
 kxld_addr_t allocate(size_t size, KXLDAllocateFlags *flags, void *context) {
     auto a = static_cast<Allocation *>(context);
-    if (!size || size > 32U * 1024U * 1024U || a->address) return 0;
+    if (!size || size > 32U * 1024U * 1024U || a->address || a->size) return 0;
     a->size = (size + 4095) & ~vm_size_t(4095);
     if (branchAllocation == a) {
-        a->branches.offset = a->size;
+        a->branches = static_cast<shda::BranchStubs *>(IOMalloc(sizeof(shda::BranchStubs)));
+        if (!a->branches) return 0;
+        memset(a->branches, 0, sizeof(*a->branches));
+        a->branches->offset = a->size;
         a->size += shda::BranchStubs::PageSize;
     }
     if (allocateImage(&a->address, a->size, false) != KERN_SUCCESS) { a->address = 0; return 0; }
@@ -288,28 +404,31 @@ bool addNative(const char *id, const mach_header_64 *header, bool load = true) {
     return false;
 }
 bool run() {
-    if (shda::moduleCount > sizeof(resident) / sizeof(resident[0])) { state("payload-limit-exceeded"); return false; }
-    for (size_t i = 0; i < shda::moduleCount; ++i) {
-        if (shda::modules[i].nativeFallback) continue;
-        auto previous = lookupImage(shda::modules[i].identifier);
-        if (previous.value || isLoaded(shda::modules[i].identifier) || findNative(shda::modules[i].identifier)) {
-            state("existing-stack", shda::modules[i].identifier);
-            return false;
-        }
+    {
+        KextGuard guard;
+        if (!shda::audioEnabled() || rejectConflicts() || existingStack()) return false;
     }
-    if (!shda::initializeResources({kextLock, retainCallbackOwner, canDeliver, releaseCallbackOwner})) { state("resource-init-failed"); return false; }
-    const bool goldenGate = getKernelVersion() == GoldenGate;
+    const bool voodoo = shda::selectedBackend() == shda::Backend::Voodoo;
+    if (shda::moduleCount > sizeof(resident) / sizeof(resident[0])) { state("payload-limit-exceeded"); return false; }
+    if (!shda::prepareExternalALCLayout()) { state("external-alc-layout-failed"); return false; }
+    if (voodoo) shda::configureLocalization();
+    if (!voodoo && !shda::initializeResources({kextLock, retainCallbackOwner, canDeliver, releaseCallbackOwner})) { state("resource-init-failed"); return false; }
+    const bool redirectLegacyNVRAM = !voodoo && !findNative(legacyNVRAM);
     shda::Buffer *localizationSource = nullptr;
-    for (size_t i = 0; i < sizeof(nativeIDs) / sizeof(nativeIDs[0]); ++i) {
-        if (goldenGate && !strcmp(nativeIDs[i], legacyNVRAM)) continue;
-        if (!addNative(nativeIDs[i], findNative(nativeIDs[i]), i != 0)) return false;
-        if (!strcmp(nativeIDs[i], audioFamily)) localizationSource = &dependencies[dependencyCount - 1].buffer;
+    const auto ids = voodoo ? voodooIDs : nativeIDs;
+    const size_t idCount = voodoo ? sizeof(voodooIDs) / sizeof(voodooIDs[0]) : sizeof(nativeIDs) / sizeof(nativeIDs[0]);
+    for (size_t i = 0; i < idCount; ++i) {
+        if (redirectLegacyNVRAM && !strcmp(ids[i], legacyNVRAM)) continue;
+        if (!addNative(ids[i], findNative(ids[i]), i != 0)) return false;
+        if (!strcmp(ids[i], audioFamily)) localizationSource = &dependencies[dependencyCount - 1].buffer;
     }
     if (!localizationSource) { state("localization-source-missing"); return false; }
     {
         auto &buffer = *localizationSource;
         auto header = reinterpret_cast<mach_header_64 *>(buffer.data);
         auto command = reinterpret_cast<uint8_t *>(header + 1);
+        const auto bind = voodoo ? shda::bindLocalizationSymbol : shda::bindNativeLocalizationSymbol;
+        const auto expected = voodoo ? shda::localizationImportCount : shda::nativeLocalizationImportCount;
         unsigned bindings = 0;
         for (uint32_t i = 0; i < header->ncmds; ++i) {
             auto c = reinterpret_cast<load_command *>(command);
@@ -318,13 +437,18 @@ bool run() {
                 auto symbols = reinterpret_cast<nlist_64 *>(buffer.data + t->symoff);
                 auto names = reinterpret_cast<const char *>(buffer.data + t->stroff);
                 for (uint32_t j = 0; j < t->nsyms; ++j)
-                    bindings += shda::bindLocalizationSymbol(names + symbols[j].n_un.n_strx, symbols[j].n_value);
+                    bindings += bind(names + symbols[j].n_un.n_strx, symbols[j].n_value);
             }
             command += c->cmdsize;
         }
-        if (bindings != shda::localizationImportCount) { state("localization-symbols-missing"); return false; }
-        auto root = IORegistryEntry::getRegistryRoot();
-        if (root) root->setProperty("SimpleHDALocalizationMode", "native-bundle-keys");
+        if (bindings != expected) { state("localization-symbols-missing"); return false; }
+        if (voodoo && (!runtimePatcher || !shda::routeSelectorLocalization(*runtimePatcher))) {
+            state("selector-localization-hook-failed"); return false;
+        }
+        if (!voodoo) {
+            auto root = IORegistryEntry::getRegistryRoot();
+            if (root) root->setProperty("SimpleHDALocalizationMode", "native-bundle-keys");
+        }
     }
     if (!shda::interfaceFor(dependencies[0].buffer, kernelInterface)) { state("kernel-interface-failed"); return false; }
     if (!redirectResources(dependencies[0].buffer)) { state("resource-symbols-missing"); return false; }
@@ -332,15 +456,17 @@ bool run() {
     if (kxld_create_context(&linker, allocate, logLink, kKxldFlagDefault, CPU_TYPE_X86_64,
         CPU_SUBTYPE_X86_64_ALL, 4096) != KERN_SUCCESS) { state("linker-init-failed"); return false; }
     bool success = true;
+    PendingImage pending[8] {};
     for (size_t m = 0; m < shda::moduleCount; ++m) {
         auto &module = shda::modules[m];
+        if (module.backend != shda::selectedBackend()) continue;
         if (module.nativeFallback) {
             if (auto native = findNative(module.identifier)) {
                 if (!addNative(module.identifier, native)) { success = false; break; }
                 continue;
             }
             auto previous = lookupImage(module.identifier);
-            if (!goldenGate || previous.value || isLoaded(module.identifier)) {
+            if (previous.value || isLoaded(module.identifier)) {
                 state("native-snapshot-failed", module.identifier);
                 success = false;
                 break;
@@ -354,7 +480,7 @@ bool run() {
         shda::Buffer file {static_cast<uint8_t *>(IOMalloc(module.executableSize)), module.executableSize};
         if (!file.data) { state("out-of-memory"); success = false; break; }
         memcpy(file.data, module.executable, file.size);
-        const bool redirectNVRAM = goldenGate && !strcmp(module.identifier, dspLibrary);
+        const bool redirectNVRAM = redirectLegacyNVRAM && !strcmp(module.identifier, dspLibrary);
         if (redirectNVRAM && (!shda::validateFile(file.data, file.size) || !redirectCalibration(file))) {
             file.clear();
             state("calibration-layout-unsupported", module.identifier);
@@ -377,7 +503,7 @@ bool run() {
         lastLinkError[0] = 0;
         u_char *linked = nullptr;
         kxld_addr_t kmod = 0;
-        branchAllocation = goldenGate ? &allocation : nullptr;
+        branchAllocation = &allocation;
         auto result = shda::validateFile(file.data, file.size) ?
             kxld_link_file(linker, file.data, file.size, module.identifier, &allocation,
                 deps, static_cast<unsigned>(dependencyCount), &linked, &kmod) : KERN_INVALID_ARGUMENT;
@@ -391,7 +517,7 @@ bool run() {
             snprintf(detail, sizeof(detail), "%s result=0x%x %s", module.identifier, result, lastLinkError);
             state("link-failed", detail); success = false; break;
         }
-        if (!allocation.branches.emit(linked, allocation.size, allocation.address)) {
+        if (!allocation.branches || !allocation.branches->emit(linked, allocation.size, allocation.address)) {
             freeImage(allocation.address, allocation.size);
             state("branch-stubs-failed", module.identifier);
             success = false;
@@ -420,27 +546,24 @@ bool run() {
             freeImage(allocation.address, allocation.size);
             state("prelink-preparation-failed", module.identifier); success = false; break;
         }
-        if (allocation.branches.count) info->size = allocation.size;
+        if (allocation.branches->count) info->size = allocation.size;
         info->address -= slide;
-        state("registering", module.identifier);
-        auto registered = registerImage(plist, false, 0);
-        plist->release();
-        if (!registered.value) {
-            state("registration-failed", module.identifier); success = false; break;
-        }
-        resident[m] = registered.value;
-        registered.value = nullptr;
-        IOLog("SimpleHDA: registered and retained %s; IOKit will load it on matching\n", module.identifier);
+        pending[m] = {plist, allocation.address, allocation.size};
     }
     kxld_destroy_context(linker);
+    if (success) success = registerStack(pending);
+    for (auto &item : pending) {
+        if (item.plist) item.plist->release();
+        if (item.address) freeImage(item.address, item.size);
+    }
     if (success) state("stack-registered");
     return success;
 }
 void catalog(bool matching) {
     if (!attempted && __atomic_load_n(&filesetThread, __ATOMIC_ACQUIRE) == current_thread() && kcHeader(2)) {
         attempted = true;
-        state("system-kc-ready");
-        run();
+        if (shda::audioEnabled()) state("system-kc-ready");
+        if (!run()) shda::disableAudio(nullptr);
         releaseDependencies();
     }
     originalCatalog(matching);
@@ -456,8 +579,9 @@ OSReturn fileset(OSDictionary *request) {
     return result;
 }
 void patcherReady(void *, KernelPatcher &patcher) {
+    if (!startupReady) return;
+    runtimePatcher = &patcher;
     state("patcher-ready");
-    shda::configureHAL();
     const char *symbols[] {
         "__ZN6OSKext21withPrelinkedInfoDictEP12OSDictionaryb7kc_kind",
         "__ZN6OSKext22loadKextWithIdentifierEPKcbbhhP7OSArray",
@@ -467,10 +591,12 @@ void patcherReady(void *, KernelPatcher &patcher) {
         "__ZN6OSKext13cancelRequestEjPPv",
         "__ZN6OSKext21lookupKextWithAddressEm",
         "__ZN6OSKext8isLoadedEv",
-        "__ZN6OSKext9isStartedEv"
+        "__ZN6OSKext9isStartedEv",
+        "__ZN6OSKext20getIdentifierCStringEv"
     };
-    mach_vm_address_t addresses[12] {};
-    for (size_t i = 0; i < 12; ++i) {
+    constexpr size_t symbolCount = sizeof(symbols) / sizeof(symbols[0]);
+    mach_vm_address_t addresses[symbolCount] {};
+    for (size_t i = 0; i < symbolCount; ++i) {
         addresses[i] = patcher.solveSymbol(KernelPatcher::KernelID, symbols[i]);
         if (!addresses[i]) { patcher.clearError(); state("kernel-symbol-missing", symbols[i]); return; }
     }
@@ -485,12 +611,21 @@ void patcherReady(void *, KernelPatcher &patcher) {
     lookupAddress = reinterpret_cast<LookupAddress>(addresses[9]);
     imageLoaded = reinterpret_cast<Flag>(addresses[10]);
     imageStarted = reinterpret_cast<Flag>(addresses[11]);
+    imageIdentifier = reinterpret_cast<Identifier>(addresses[12]);
     auto slot = shda::kextLockSlot(reinterpret_cast<const uint8_t *>(addresses[7]), addresses[7],
         reinterpret_cast<const uint8_t *>(addresses[8]), addresses[8], instructionLength);
     if (!slot || !kernelDataAddress(slot, sizeof(kextLock))) { releaseDependencies(); state("native-kext-lock-unverified"); return; }
     memcpy(&kextLock, reinterpret_cast<const void *>(slot), sizeof(kextLock));
     if (reinterpret_cast<uintptr_t>(kextLock) < 0xffffff0000000000ULL) { releaseDependencies(); state("native-kext-lock-missing"); return; }
+    KextGuard guard;
+    selectALCProvider();
+    if (rejectConflicts()) return;
+    const bool voodoo = shda::selectedBackend() == shda::Backend::Voodoo;
+    if (!voodoo) {
+        shda::configureHAL();
+    } else if (auto root = IORegistryEntry::getRegistryRoot()) root->setProperty("SimpleHDAHALMode", "not-applicable");
     KernelPatcher::RouteRequest requests[] {
+        {"__ZN6OSKext4loadEhhP7OSArray", guardedLoad, originalObjectLoad},
         {"__ZN6OSKext33sendAllKextPersonalitiesToCatalogEb", catalog, originalCatalog},
         {"__ZN6OSKext16loadFileSetKextsEP12OSDictionary", fileset, originalFileset}
     };
@@ -498,21 +633,27 @@ void patcherReady(void *, KernelPatcher &patcher) {
         releaseDependencies();
         patcher.clearError(); state("kernel-hook-failed"); return;
     }
+    if (!shda::monitorAudioEngines()) { state("audio-engine-monitor-failed"); return; }
+    shda::enableAudio();
     state("waiting-system-kc");
 }
 void start() {
+    shda::initializeOptions();
     auto error = lilu.onPatcherLoad(patcherReady);
-    if (error == LiluAPI::Error::NoError) state("waiting-lilu-patcher");
-    else {
+    if (error != LiluAPI::Error::NoError) {
         ADDPR(startSuccess) = false;
         state("lilu-callback-registration-failed");
+        return;
     }
+    if (!shda::initializeAudioCallbacks() || !shda::initializeALC()) { state("audio-callback-registration-failed"); return; }
+    startupReady = true;
+    state("waiting-lilu-patcher");
 }
 const char *disable[] {"-shdaoff"};
 const char *debug[] {"-shdadbg"};
 }
 extern "C" uint64_t shda_branch_stub(uint64_t target) {
-    return branchAllocation ? branchAllocation->branches.resolve(branchAllocation->address, target) : 0;
+    return branchAllocation && branchAllocation->branches ? branchAllocation->branches->resolve(branchAllocation->address, target) : 0;
 }
 void shda::publishState(const char *value, const char *detail) {
     IOLog("SimpleHDA: state=%s detail=%s\n", value, detail);
